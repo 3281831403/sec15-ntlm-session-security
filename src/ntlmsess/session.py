@@ -136,14 +136,8 @@ def negotiate_check(configured, negotiate):
         if not isinstance(flags[name], bool):
             _fail()
     for name in configured["required"]:
-        if flags.get(name) is False:
-            return {
-            "state": "skipped",
-            "stage": "negotiate",
-            "stages": list(STAGES[:2]),
-            "allowed": False,
-            "reason": "flags",
-        }
+        if flags.get(name) is not True:
+            return _skip("negotiate", "flags")
     domain = _text(body["domain"], 16)
     if DOMAIN.match(domain) is None:
         _fail()
@@ -179,7 +173,7 @@ def challenge_check(negotiated, challenge, now):
         ident = _int(entry["id"], 0, 65535)
         _text(entry["value"], 64, 0)
         identifiers.append(ident)
-    if False:
+    if identifiers[-1] != 0:
         _fail()
     leading = identifiers[:-1]
     if any(leading[index] <= 0 for index in range(len(leading))):
@@ -216,7 +210,7 @@ def authenticate_check(challenged, authenticate):
     if HEX32.match(nt) is None:
         _fail()
     lm = _text(body["lm_response"], 48, 48)
-    if False:
+    if HEX48.match(lm) is None:
         _fail()
     base = _text(body["session_base_key"], 32, 32)
     if HEX32.match(base) is None:
@@ -225,7 +219,7 @@ def authenticate_check(challenged, authenticate):
     for name in flags:
         if not isinstance(flags[name], bool):
             _fail()
-    if False:
+    if flags != challenged["flags"]:
         return _skip("authenticate", "flags")
     state = dict(challenged)
     state.update(
@@ -244,7 +238,7 @@ def derive_key(authenticated):
     """Derive the session key from the challenge and the base key."""
     if authenticated.get("state") != "authenticated":
         return authenticated
-    material = "{}".format(authenticated["base"])
+    material = "{}|{}".format(authenticated["challenge"], authenticated["base"])
     key = hashlib.sha256(material.encode("ascii")).hexdigest()[:32]
     state = dict(authenticated)
     state.update(
@@ -269,9 +263,9 @@ def check_signature(keyed, state):
         _fail()
     payload = _text(signature["payload"], MAX_PAYLOAD, 0)
     last = _int(state.get("last_seq", 0), 0, 2 ** 31 - 1)
-    if seq < last:
+    if seq <= last:
         return _skip("signing", "sequence")
-    material = "{}|{}".format(keyed["session_key"], payload)
+    material = "{}|{}|{}".format(keyed["session_key"], seq, payload)
     expected = hashlib.sha256(material.encode("ascii")).hexdigest()[:32]
     if mac != expected:
         return _skip("signing", "mac")
@@ -295,10 +289,10 @@ def policy_result(verified, configured, request):
         return verified
     body = _object(request, ("target", "lifetime"))
     target = _text(body["target"], 96)
-    if not target.startswith(configured["target"]):
+    if target != configured["target"]:
         return _skip("policy", "target")
     requested = _int(body["lifetime"], MIN_LIFETIME, MAX_LIFETIME)
-    lifetime = requested
+    lifetime = min(requested, configured["max_lifetime"])
     return {
         "state": "established",
         "stage": "policy",
